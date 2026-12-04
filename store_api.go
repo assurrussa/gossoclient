@@ -30,6 +30,7 @@ func (s *SQLiteStore) sessionStore() sessionStorage {
 var (
 	_ Store = (*PostgresStore)(nil)
 	_ Store = (*SQLiteStore)(nil)
+	_ Store = (*MySQLStore)(nil)
 )
 
 // Select and snapshot the concrete driver only at the public boundary.
@@ -40,6 +41,8 @@ func snapshotStore(s Store) sessionStorage {
 	case *PostgresStore:
 		return v.sessionStore()
 	case *SQLiteStore:
+		return v.sessionStore()
+	case *MySQLStore:
 		return v.sessionStore()
 	default:
 		return nil

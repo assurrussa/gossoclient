@@ -41,8 +41,9 @@ func publicError(e error) error {
 	return ErrUnavailable
 }
 
-// Config pins the authority, application origin, client and project. Callback is
-// exactly Origin + /callback. Zero Freshness means the reviewed five-minute cap.
+// Config pins the authority, application origin, client and project. Callback
+// accepts a canonical HTTPS path on Origin and defaults to Origin + /callback.
+// Zero Freshness means the reviewed five-minute cap.
 // Ingress must be nil for direct TLS or an explicitly constructed trusted edge.
 type Config struct {
 	Issuer, ClientID, ProjectID, Origin, Callback string
@@ -244,7 +245,7 @@ type View struct {
 	CentralLogout string
 }
 
-// Handler serves GET /, POST /login, GET /callback and POST /logout. render owns
+// Handler serves GET /, POST /login, the configured GET callback and POST /logout. render owns
 // the landing UI, explicit local user resolution and local permissions. Form
 // POSTs must carry View.CSRF. Other application routes can call Verify directly.
 func (c *Client) Handler(render func(http.ResponseWriter, *http.Request, View)) http.Handler {
@@ -280,7 +281,7 @@ func (c *Client) Verify(r *http.Request) (Proof, error) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
-	if _, e := browserID(r); e != nil {
+	if _, e := a.browserID(r); e != nil {
 		return Proof{}, ErrDenied
 	}
 	v, e := a.browser(r.WithContext(ctx))
@@ -394,10 +395,21 @@ func (c *Client) Begin(w http.ResponseWriter, r *http.Request) {
 	c.serveEndpoint(w, r, "/login", http.MethodPost)
 }
 
-// Callback handles the exact GET /callback. Success installs durable state and
-// redirects; admit the local user on a subsequent Verify, never from query data.
+// BeginReauthentication handles the same explicit POST /login form as Begin,
+// creating a new state, nonce and PKCE verifier with prompt=login. The issuer
+// controls the new login ceremony; signed AMR requirements still apply.
+func (c *Client) BeginReauthentication(w http.ResponseWriter, r *http.Request) {
+	if !endpointRequest(r, "/login", http.MethodPost) {
+		http.NotFound(w, r)
+		return
+	}
+	_, _ = c.app.serveHTTP(w, r, false, beginFresh)
+}
+
+// Callback handles the configured exact GET callback. Success installs durable
+// state and redirects; admit the local user on a subsequent Verify.
 func (c *Client) Callback(w http.ResponseWriter, r *http.Request) {
-	c.serveEndpoint(w, r, "/callback", http.MethodGet)
+	c.serveEndpoint(w, r, c.app.config.callbackPath(), http.MethodGet)
 }
 
 // Logout handles the exact POST /logout. Local terminal generation commits before
@@ -413,9 +425,13 @@ func (c *Client) Logout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (c *Client) serveEndpoint(w http.ResponseWriter, r *http.Request, path, method string) {
-	if r.URL.Path != path || r.Method != method {
+	if !endpointRequest(r, path, method) {
 		http.NotFound(w, r)
 		return
 	}
 	c.Handler(nil).ServeHTTP(w, r)
+}
+
+func endpointRequest(r *http.Request, path, method string) bool {
+	return r != nil && r.URL != nil && r.URL.EscapedPath() == path && r.Method == method
 }

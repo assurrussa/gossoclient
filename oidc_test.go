@@ -38,6 +38,7 @@ type authority struct {
 	sessionEnd       time.Time
 	mu               sync.Mutex
 	nonce, challenge string
+	redirectURI      string
 	claims           func(map[string]any)
 	calls            atomic.Int32
 	requests         atomic.Int32
@@ -118,6 +119,7 @@ func (p *authority) serveToken(w http.ResponseWriter, r *http.Request) {
 	}
 	p.mu.Lock()
 	mode, nonce, challenge, arrived, release := p.mode, p.nonce, p.challenge, p.arrived, p.release
+	redirectURI := p.redirectURI
 	p.mu.Unlock()
 	if arrived != nil {
 		select {
@@ -152,7 +154,8 @@ func (p *authority) serveToken(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Form.Get("grant_type") == "authorization_code" {
 		hash := sha256.Sum256([]byte(r.Form.Get("code_verifier")))
-		if r.Form.Get("code") != "one-code" || base64.RawURLEncoding.EncodeToString(hash[:]) != challenge {
+		if r.Form.Get("code") != "one-code" || base64.RawURLEncoding.EncodeToString(hash[:]) != challenge ||
+			(redirectURI != "" && r.Form.Get("redirect_uri") != redirectURI) {
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = io.WriteString(w, `{"error":"invalid_grant"}`)
 			return

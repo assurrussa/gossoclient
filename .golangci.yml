@@ -84,6 +84,7 @@ linters:
             - github.com/assurrussa/gossoclient/ingress
             - github.com/coreos/go-oidc/v3
             - github.com/go-jose/go-jose/v4
+            - github.com/go-sql-driver/mysql
             - github.com/jackc/pgx/v5
             - golang.org/x/oauth2
             - modernc.org/sqlite

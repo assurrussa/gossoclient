@@ -18,6 +18,8 @@ import (
 const (
 	conformanceNonce               = "nonce"
 	conformancePostgresBackend     = "postgres"
+	conformanceMySQLSingleBackend  = "mysql-one-connection"
+	conformanceMySQLPoolBackend    = "mysql-pool"
 	conformanceSQLiteSingleBackend = "sqlite-one-connection"
 	conformanceSQLitePoolBackend   = "sqlite-pool"
 	conformanceState               = "state"
@@ -28,7 +30,8 @@ const (
 // contract. Database handles are not part of production sessionStorage.
 type conformanceStore struct {
 	sessionStorage
-	db *sql.DB
+	db                  *sql.DB
+	updateGenerationSQL string
 }
 
 func testSQLiteStore(t *testing.T, maxOpen int) (*sqliteStore, func() *sqliteStore) {
@@ -68,31 +71,47 @@ func conformanceApp(t *testing.T, s sessionStorage) (*app, *authority) {
 	}, p
 }
 
+const updatePostgresGeneration = "UPDATE sso_example_sessions SET generation=$1 WHERE cookie_digest=$2"
+
 func testConformanceStore(t *testing.T, backend string) (conformanceStore, func() conformanceStore) {
 	t.Helper()
 	if backend == conformancePostgresBackend {
 		s, reopen := testStore(t)
-		return conformanceStore{sessionStorage: s, db: s.db}, func() conformanceStore {
+		return conformanceStore{sessionStorage: s, db: s.db, updateGenerationSQL: updatePostgresGeneration}, func() conformanceStore {
 			next := reopen()
-			return conformanceStore{sessionStorage: next, db: next.db}
+			return conformanceStore{sessionStorage: next, db: next.db, updateGenerationSQL: updatePostgresGeneration}
 		}
 	}
 	maxOpen := 8
-	if backend == conformanceSQLiteSingleBackend {
+	if backend == conformanceSQLiteSingleBackend || backend == conformanceMySQLSingleBackend {
 		maxOpen = 1
 	}
+	if backend == conformanceMySQLSingleBackend || backend == conformanceMySQLPoolBackend {
+		return testMySQLStore(t, maxOpen)
+	}
 	s, reopen := testSQLiteStore(t, maxOpen)
-	return conformanceStore{sessionStorage: s, db: s.db}, func() conformanceStore {
+	return conformanceStore{sessionStorage: s, db: s.db, updateGenerationSQL: updatePostgresGeneration}, func() conformanceStore {
 		next := reopen()
-		return conformanceStore{sessionStorage: next, db: next.db}
+		return conformanceStore{sessionStorage: next, db: next.db, updateGenerationSQL: updatePostgresGeneration}
+	}
+}
+
+func conformanceBackends() []string {
+	return []string{
+		conformancePostgresBackend,
+		conformanceSQLiteSingleBackend, conformanceSQLitePoolBackend,
+		conformanceMySQLSingleBackend, conformanceMySQLPoolBackend,
 	}
 }
 
 func TestStoreConformance(t *testing.T) {
-	for _, backend := range []string{conformancePostgresBackend, conformanceSQLiteSingleBackend, conformanceSQLitePoolBackend} {
+	for _, backend := range conformanceBackends() {
 		t.Run(backend, func(t *testing.T) {
 			t.Run("login-restart-one-use", func(t *testing.T) {
 				testConformanceLoginRestart(t, backend)
+			})
+			t.Run("concurrent-callback-claims", func(t *testing.T) {
+				testConformanceConcurrentClaims(t, backend)
 			})
 			t.Run("concurrent-refresh-and-restart", func(t *testing.T) {
 				testConformanceConcurrentRefresh(t, backend)
@@ -235,7 +254,7 @@ func testConformanceExactGeneration(t *testing.T, backend string) {
 		t.Fatal(err)
 	}
 	const large int64 = 9007199254740993
-	_, err := s.db.ExecContext(ctx, "UPDATE sso_example_sessions SET generation=$1 WHERE cookie_digest=$2", large, "large")
+	_, err := s.db.ExecContext(ctx, s.updateGenerationSQL, large, "large")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,8 +360,9 @@ func TestSQLiteParameterOrder(t *testing.T) {
 	}
 }
 
-func TestSQLiteConcurrentClaims(t *testing.T) {
-	s, reopen := testSQLiteStore(t, 8)
+func testConformanceConcurrentClaims(t *testing.T, backend string) {
+	t.Helper()
+	s, reopen := testConformanceStore(t, backend)
 	if err := s.create(t.Context(), "browser", "csrf", time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}

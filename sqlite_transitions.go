@@ -19,7 +19,7 @@ $3)
 
 func (s *sqliteStore) load(ctx context.Context, id string) (session, error) {
 	// #nosec G202 -- Table names are fixed; arguments are bound.
-	return loadSQLiteSession(s.queryRowContext(ctx, `
+	return loadNanosecondSession(s.queryRowContext(ctx, `
 SELECT cookie_digest, generation, status, csrf, proof, fresh_until, absolute_until, refresh_cipher,
 refresh_state, refresh_owner FROM `+s.table("sso_example_sessions")+` WHERE cookie_digest=$1
 `, id))
@@ -279,7 +279,7 @@ func (s *sqliteStore) endBinding(ctx context.Context, b Binding) (session, error
 	//nolint:contextcheck // Rollback uses a fresh one-second context so canceled requests cannot leak a transaction.
 	defer func() { _ = tx.Rollback() }()
 	// #nosec G202 -- Table names are fixed; arguments are bound.
-	v, e := loadSQLiteSession(tx.QueryRowContext(ctx, `
+	v, e := loadNanosecondSession(tx.QueryRowContext(ctx, `
 SELECT cookie_digest, generation, status, csrf, proof, fresh_until, absolute_until, refresh_cipher,
 refresh_state, refresh_owner FROM `+s.table("sso_example_sessions")+` WHERE cookie_digest=$1
 `, b.Reference))

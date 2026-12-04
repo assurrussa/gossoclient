@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	_ "embed"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -46,27 +45,11 @@ func (s *sqliteStore) ready(ctx context.Context) error {
 		"SELECT state_digest, cookie_digest, generation, nonce, verifier_cipher, return_path, " +
 			"expires_at, consumed FROM sso_example_logins LIMIT 0",
 	} {
-		if err := s.checkColumns(ctx, query); err != nil {
+		if err := checkStoreColumns(ctx, s.db, query); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-// checkColumns releases each schema probe before opening the next one, including
-// with a single-connection pool. Preserve close errors and check iterator errors.
-func (s *sqliteStore) checkColumns(ctx context.Context, query string) (resultErr error) {
-	rows, err := s.db.QueryContext(ctx, query)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		closeErr := rows.Close()
-		if resultErr == nil {
-			resultErr = closeErr
-		}
-	}()
-	return rows.Err()
 }
 
 // BEGIN IMMEDIATE takes the write reservation before any deadline is sampled.
@@ -141,20 +124,15 @@ func (tx *sqliteTx) Rollback() error {
 	return closeErr
 }
 
-type sqliteRow struct {
-	row *sql.Row
-	err error
-}
-
 var sqliteParameter = regexp.MustCompile(`\$([0-9]+)`)
 
 func sqliteQuery(query string, args []any) (string, []any, error) {
 	values := make([]any, len(args), len(args)+1)
 	for i, arg := range args {
 		if value, ok := arg.(time.Time); ok {
-			n := value.UnixNano()
-			if !time.Unix(0, n).Equal(value) {
-				return "", nil, errors.New("SQLite timestamp is outside nanosecond range")
+			n, err := unixNanoseconds(value)
+			if err != nil {
+				return "", nil, err
 			}
 			values[i] = n
 		} else {
@@ -179,12 +157,13 @@ func (s *sqliteStore) execContext(ctx context.Context, query string, args ...any
 	return s.db.ExecContext(ctx, query, args...)
 }
 
-func (s *sqliteStore) queryRowContext(ctx context.Context, query string, args ...any) sqliteRow {
+func (s *sqliteStore) queryRowContext(ctx context.Context, query string, args ...any) nanosecondRow {
 	query, args, err := sqliteQuery(query, args)
 	if err != nil {
-		return sqliteRow{err: err}
+		return nanosecondRow{err: err}
 	}
-	return sqliteRow{row: s.db.QueryRowContext(ctx, query, args...)}
+	// #nosec G701 -- Only fixed adapter SQL reaches this helper; sqliteQuery binds all values.
+	return nanosecondRow{row: s.db.QueryRowContext(ctx, query, args...)}
 }
 
 func (tx *sqliteTx) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
@@ -195,64 +174,10 @@ func (tx *sqliteTx) ExecContext(ctx context.Context, query string, args ...any) 
 	return tx.conn.ExecContext(ctx, query, args...)
 }
 
-func (tx *sqliteTx) QueryRowContext(ctx context.Context, query string, args ...any) sqliteRow {
+func (tx *sqliteTx) QueryRowContext(ctx context.Context, query string, args ...any) nanosecondRow {
 	query, args, err := sqliteQuery(query, args)
 	if err != nil {
-		return sqliteRow{err: err}
+		return nanosecondRow{err: err}
 	}
-	return sqliteRow{row: tx.conn.QueryRowContext(ctx, query, args...)}
-}
-
-// Scan uses exact integer database conversions. In particular neither generation,
-// login lineage nor signed identity claims pass through map[string]any/float64.
-func (row sqliteRow) Scan(dest ...any) error {
-	if row.err != nil {
-		return row.err
-	}
-	values := append([]any(nil), dest...)
-	finish := make([]func(), 0)
-	for i, target := range dest {
-		switch out := target.(type) {
-		case *time.Time:
-			n := new(int64)
-			values[i] = n
-			finish = append(finish, func() { *out = time.Unix(0, *n).UTC() })
-		case *sql.NullTime:
-			n := new(sql.NullInt64)
-			values[i] = n
-			finish = append(finish, func() {
-				*out = sql.NullTime{Valid: n.Valid}
-				if n.Valid {
-					out.Time = time.Unix(0, n.Int64).UTC()
-				}
-			})
-		}
-	}
-	if err := row.row.Scan(values...); err != nil {
-		return err
-	}
-	for _, apply := range finish {
-		apply()
-	}
-	return nil
-}
-
-func loadSQLiteSession(row sqliteRow) (session, error) {
-	var v session
-	var proof []byte
-	var fresh sql.NullTime
-	if err := row.Scan(&v.ID, &v.Generation, &v.Status, &v.CSRF, &proof,
-		&fresh, &v.AbsoluteUntil, &v.Cipher, &v.RefreshState, &v.Owner); err != nil {
-		return session{}, err
-	}
-	v.FreshUntil = fresh.Time
-	if len(proof) > 0 {
-		var p storedProof
-		if json.Unmarshal(proof, &p) != nil {
-			return session{}, errors.New("invalid stored proof")
-		}
-		v.Proof = &p.Identity
-		v.LoginGeneration = p.LoginGeneration
-	}
-	return v, nil
+	return nanosecondRow{row: tx.conn.QueryRowContext(ctx, query, args...)}
 }

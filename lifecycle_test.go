@@ -87,7 +87,17 @@ func TestBindingLifecycleLogoutDuringRefresh(t *testing.T) {
 }
 
 func TestBindingLifecycleOldLoginCannotRevokeNewLogin(t *testing.T) {
-	a, authority, _ := testApp(t)
+	for _, backend := range conformanceBackends() {
+		t.Run(backend, func(t *testing.T) {
+			store, _ := testConformanceStore(t, backend)
+			testBindingLifecycleOldLoginCannotRevokeNewLogin(t, store)
+		})
+	}
+}
+
+func testBindingLifecycleOldLoginCannotRevokeNewLogin(t *testing.T, store sessionStorage) {
+	t.Helper()
+	a, authority := conformanceApp(t, store)
 	cookie, v := signedIn(t, a, authority)
 	c := &Client{app: a}
 	old := a.proof(v).Binding()

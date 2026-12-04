@@ -33,7 +33,7 @@ column_name='verifier_cipher')
 	if !ok {
 		return errors.New("apply the app-owned schema.sql before startup")
 	}
-	// #nosec G202 -- The schema is validated and quoted; table names are fixed.
+	// #nosec G202 G701 -- The schema is validated and quoted; table names are fixed.
 	_, e = s.db.ExecContext(ctx, `
 SELECT cookie_digest, generation, status, csrf, proof, fresh_until, absolute_until, refresh_cipher,
 refresh_state, refresh_owner FROM `+s.table("sso_example_sessions")+` LIMIT 0
@@ -42,7 +42,7 @@ refresh_state, refresh_owner FROM `+s.table("sso_example_sessions")+` LIMIT 0
 }
 
 func (s *postgresStore) create(ctx context.Context, id, csrf string, until time.Time) error {
-	// #nosec G202 -- The schema is validated and quoted; table names are fixed.
+	// #nosec G202 G701 -- The schema is validated and quoted; table names are fixed.
 	_, e := s.db.ExecContext(ctx, `
 INSERT INTO `+s.table("sso_example_sessions")+`(cookie_digest, status, csrf, absolute_until) VALUES($1, 'pending', $2,
 $3)
@@ -51,7 +51,7 @@ $3)
 }
 
 func (s *postgresStore) load(ctx context.Context, id string) (session, error) {
-	// #nosec G202 -- The schema is validated and quoted; table names are fixed.
+	// #nosec G202 G701 -- The schema is validated and quoted; table names are fixed.
 	return loadSession(s.db.QueryRowContext(ctx, `
 SELECT cookie_digest, generation, status, csrf, proof, fresh_until, absolute_until, refresh_cipher,
 refresh_state, refresh_owner FROM `+s.table("sso_example_sessions")+` WHERE cookie_digest=$1
@@ -112,7 +112,7 @@ func (s *postgresStore) begin(ctx context.Context, l *login) error {
 	}
 	// Generation changes invalidate any old callback or in-flight refresh. An ended
 	// browser row can never be reactivated; an explicit new browser session is needed.
-	// #nosec G202 -- The schema is validated and quoted; table names are fixed.
+	// #nosec G202 G701 -- The schema is validated and quoted; table names are fixed.
 	e = tx.QueryRowContext(ctx, `
 UPDATE `+s.table("sso_example_sessions")+` SET generation=generation+1, status='pending', proof=NULL, fresh_until=NULL,
 refresh_cipher=NULL, refresh_state='none', refresh_owner='' WHERE cookie_digest=$1 AND status<>'ended'
@@ -125,7 +125,7 @@ AND absolute_until>clock_timestamp() AND $2>clock_timestamp() RETURNING generati
 	if e != nil {
 		return e
 	}
-	// #nosec G202 -- The schema is validated and quoted; table names are fixed.
+	// #nosec G202 G701 -- The schema is validated and quoted; table names are fixed.
 	_, e = tx.ExecContext(ctx, `
 INSERT INTO `+s.table("sso_example_logins")+`(state_digest, cookie_digest, generation, nonce, verifier_cipher,
 return_path, expires_at) VALUES($1, $2, $3, $4, $5, $6, $7)
@@ -234,7 +234,7 @@ func (s *postgresStore) claimRefresh(ctx context.Context, v session, owner strin
 	if e = s.lockSession(ctx, tx, v.ID); e != nil {
 		return false, e
 	}
-	// #nosec G202 -- The schema is validated and quoted; table names are fixed.
+	// #nosec G202 G701 -- The schema is validated and quoted; table names are fixed.
 	result, e := tx.ExecContext(ctx, `
 UPDATE `+s.table("sso_example_sessions")+` SET refresh_state='claimed', refresh_owner=$3 WHERE cookie_digest=$1 AND
 generation=$2 AND status='active' AND refresh_state='ready' AND absolute_until>clock_timestamp()
@@ -265,7 +265,7 @@ func (s *postgresStore) installRefresh(ctx context.Context, v session, owner str
 	if e = s.lockSession(ctx, tx, v.ID); e != nil {
 		return e
 	}
-	// #nosec G202 -- The schema is validated and quoted; table names are fixed.
+	// #nosec G202 G701 -- The schema is validated and quoted; table names are fixed.
 	result, e := tx.ExecContext(ctx, `
 UPDATE `+s.table("sso_example_sessions")+` SET generation=generation+1, proof=$4, fresh_until=$5, refresh_cipher=$6,
 absolute_until=LEAST(absolute_until, $7), refresh_state='ready', refresh_owner=''
@@ -280,7 +280,7 @@ refresh_state='claimed' AND status='active' AND absolute_until>clock_timestamp()
 
 func (s *postgresStore) uncertain(ctx context.Context, v session, owner string) error {
 	// No lease expiry may turn claimed/uncertain into ready with the old secret.
-	// #nosec G202 -- The schema is validated and quoted; table names are fixed.
+	// #nosec G202 G701 -- The schema is validated and quoted; table names are fixed.
 	result, e := s.db.ExecContext(ctx, `
 UPDATE `+s.table("sso_example_sessions")+` SET refresh_state='uncertain', refresh_cipher=NULL, refresh_owner='' WHERE
 cookie_digest=$1 AND generation=$2 AND refresh_owner=$3 AND refresh_state='claimed' AND status='active'
@@ -295,7 +295,7 @@ func (s *postgresStore) end(ctx context.Context, id string, expected *int64) err
 	}
 	defer func() { _ = tx.Rollback() }()
 	var v session
-	// #nosec G202 -- The schema is validated and quoted; table names are fixed.
+	// #nosec G202 G701 -- The schema is validated and quoted; table names are fixed.
 	e = tx.QueryRowContext(ctx, `
 SELECT cookie_digest, generation, refresh_cipher FROM `+s.table("sso_example_sessions")+` WHERE cookie_digest=$1 FOR
 UPDATE
@@ -309,7 +309,7 @@ UPDATE
 	if expected != nil && v.Generation != *expected {
 		return errFenced
 	}
-	// #nosec G202 -- The schema is validated and quoted; table names are fixed.
+	// #nosec G202 G701 -- The schema is validated and quoted; table names are fixed.
 	_, e = tx.ExecContext(ctx, `
 UPDATE `+s.table("sso_example_sessions")+` SET generation=generation+1, status='ended', proof=NULL, fresh_until=NULL,
 refresh_cipher=NULL, refresh_state='none', refresh_owner='' WHERE cookie_digest=$1
@@ -340,7 +340,7 @@ func (s *postgresStore) endBinding(ctx context.Context, b Binding) (session, err
 		return session{}, e
 	}
 	defer func() { _ = tx.Rollback() }()
-	// #nosec G202 -- The schema is validated and quoted; table names are fixed.
+	// #nosec G202 G701 -- The schema is validated and quoted; table names are fixed.
 	v, e := loadSession(tx.QueryRowContext(ctx, `
 SELECT cookie_digest, generation, status, csrf, proof, fresh_until, absolute_until, refresh_cipher,
 refresh_state, refresh_owner FROM `+s.table("sso_example_sessions")+` WHERE cookie_digest=$1 FOR UPDATE
@@ -351,7 +351,7 @@ refresh_state, refresh_owner FROM `+s.table("sso_example_sessions")+` WHERE cook
 	if v.Status != sessionActive || !matchesLogoutBinding(v, b) || b.Generation > v.Generation {
 		return session{}, errFenced
 	}
-	// #nosec G202 -- The schema is validated and quoted; table names are fixed.
+	// #nosec G202 G701 -- The schema is validated and quoted; table names are fixed.
 	result, e := tx.ExecContext(ctx, `
 UPDATE `+s.table("sso_example_sessions")+` SET generation=generation+1, status='ended', proof=NULL, fresh_until=NULL,
 refresh_cipher=NULL, refresh_state='none', refresh_owner='' WHERE cookie_digest=$1 AND generation=$2

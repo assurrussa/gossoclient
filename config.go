@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -38,9 +39,13 @@ type config struct {
 	ClientBoundProject                             bool
 	RequestEmail                                   bool
 	RequiredAMR                                    string
+	CookieName                                     string
 }
 
-const privateHTTPTransport = "private-http"
+const (
+	privateHTTPTransport = "private-http"
+	defaultCallbackPath  = "/callback"
+)
 
 var uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
@@ -132,7 +137,60 @@ func (c config) validateIngress() error {
 	return nil
 }
 
+func (c config) callbackURL() string {
+	if c.Callback == "" {
+		return c.Origin + defaultCallbackPath
+	}
+	return c.Callback
+}
+
+// callbackPath is used after validation and matches the original escaped wire path.
+func (c config) callbackPath() string {
+	return strings.TrimPrefix(c.callbackURL(), c.Origin)
+}
+
+func validCallbackPath(raw string) bool {
+	if len(raw) > 1024 || !strings.HasPrefix(raw, "/") || path.Clean(raw) != raw {
+		return false
+	}
+	switch raw {
+	case "/", "/login", "/logout":
+		return false
+	}
+	for _, b := range []byte(raw) {
+		if b != '/' && b != '.' && b != '_' && b != '-' && b != '~' &&
+			(b < 'a' || b > 'z') && (b < 'A' || b > 'Z') && (b < '0' || b > '9') {
+			return false
+		}
+	}
+	return true
+}
+
+const hostCookiePrefix = "__Host-"
+
+func (c config) browserCookieName() string {
+	if c.CookieName != "" {
+		return c.CookieName
+	}
+	return cookieName
+}
+
+func validBrowserCookieName(name string) bool {
+	if len(name) <= len(hostCookiePrefix) || len(name) > 128 || !strings.HasPrefix(name, hostCookiePrefix) {
+		return false
+	}
+	for _, b := range []byte(strings.TrimPrefix(name, hostCookiePrefix)) {
+		if b != '-' && b != '_' && (b < 'a' || b > 'z') && (b < 'A' || b > 'Z') && (b < '0' || b > '9') {
+			return false
+		}
+	}
+	return true
+}
+
 func (c config) validate() error {
+	if c.CookieName != "" && !validBrowserCookieName(c.CookieName) {
+		return errors.New("browser cookie name must be a valid __Host- name")
+	}
 	if c.RequiredAMR != "" && !validAMRValue(c.RequiredAMR) {
 		return errors.New("required AMR must be a nonempty printable ASCII method without spaces")
 	}
@@ -150,9 +208,11 @@ func (c config) validate() error {
 	if err != nil {
 		return fmt.Errorf("origin: %w", err)
 	}
-	if strings.EqualFold(strings.TrimSuffix(issuer.Hostname(), "."), strings.TrimSuffix(origin.Hostname(), ".")) ||
-		c.Callback != c.Origin+"/callback" {
-		return errors.New("issuer and app need distinct hostnames; callback must equal app origin + /callback")
+	if issuer.Hostname() == origin.Hostname() {
+		return errors.New("issuer and app need distinct hostnames")
+	}
+	if !strings.HasPrefix(c.callbackURL(), c.Origin+"/") || !validCallbackPath(c.callbackPath()) {
+		return errors.New("callback must be a canonical path on the application HTTPS origin")
 	}
 	if c.ClientID == "" || len(c.ClientID) > 256 ||
 		(c.ClientBoundProject && c.ProjectID != "") ||

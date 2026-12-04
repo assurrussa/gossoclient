@@ -226,7 +226,7 @@ func newOIDC(
 	result := &oidcClient{
 		config: c,
 		oauth: oauth2.Config{
-			ClientID: c.ClientID, ClientSecret: secret, Endpoint: ep, RedirectURL: c.Callback,
+			ClientID: c.ClientID, ClientSecret: secret, Endpoint: ep, RedirectURL: c.callbackURL(),
 			Scopes: scopes,
 		},
 		verifier: provider.Verifier(&oidc.Config{

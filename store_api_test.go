@@ -8,10 +8,12 @@ import (
 func TestStoreBoundaryRejectsInvalidBackends(t *testing.T) {
 	var postgres *PostgresStore
 	var sqlite *SQLiteStore
+	var mysql *MySQLStore
 	for _, value := range []Store{
-		nil, postgres, sqlite, &PostgresStore{}, &SQLiteStore{},
+		nil, postgres, sqlite, mysql, &PostgresStore{}, &SQLiteStore{}, &MySQLStore{},
 		&PostgresStore{store: &postgresStore{}},
 		&SQLiteStore{store: &sqliteStore{}},
+		&MySQLStore{store: &mysqlStore{}},
 	} {
 		if snapshotStore(value) != nil || validStore(value) {
 			t.Fatal("invalid backend accepted")

@@ -65,13 +65,21 @@ func WithOrigin(value string) Option {
 	return option("origin", func(o *options) { o.config.Origin = value })
 }
 
-// WithCallback supplies the registered callback, exactly origin plus /callback.
+// WithCallback sets the exact same-origin HTTPS redirect URI registered at the issuer.
+// Omitting it uses the application origin and /callback.
 func WithCallback(value string) Option {
 	return option("callback", func(o *options) { o.config.Callback = value })
 }
 
-// WithStore supplies a store constructed by NewPostgresStore or NewSQLiteStore. The caller still
-// owns its database; constructing a client does not transfer pool ownership.
+// WithCookieName chooses a separate __Host- browser cookie for an embedded
+// integration. Secure, HttpOnly, SameSite=Lax, Path=/ and no Domain are fixed.
+// Omitting it retains the existing __Host-sso-example name.
+func WithCookieName(value string) Option {
+	return option("cookie name", func(o *options) { o.config.CookieName = value })
+}
+
+// WithStore supplies a store constructed by this package. The caller owns the
+// database; construction does not transfer pool ownership.
 func WithStore(value Store) Option {
 	return option("store", func(o *options) { o.inputs.Store = value })
 }
@@ -177,7 +185,7 @@ func buildOptions(values []Option) (config, Options, error) {
 		}
 	}
 	for _, name := range []string{
-		"issuer", "client ID", "project ID", "origin", "callback",
+		"issuer", "client ID", "project ID", "origin",
 		"store", "client secret", "storage key",
 	} {
 		if !o.seen[name] {
@@ -186,6 +194,12 @@ func buildOptions(values []Option) (config, Options, error) {
 	}
 	// An explicitly empty endpoint is almost always a configuration error.
 	// Omit the option to use discovery or to disable the optional landing link.
+	if o.seen["callback"] && o.config.Callback == "" {
+		return config{}, Options{}, errors.New("explicit callback must not be empty")
+	}
+	if o.seen["cookie name"] && o.config.CookieName == "" {
+		return config{}, Options{}, errors.New("explicit browser cookie name must not be empty")
+	}
 	if (o.seen["revocation endpoint"] && o.config.RevocationEndpoint == "") ||
 		(o.seen["central logout URL"] && o.config.CentralLogoutURL == "") ||
 		(o.seen["current session logout endpoint"] && o.config.CurrentSessionLogoutEndpoint == "") {
