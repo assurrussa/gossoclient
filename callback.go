@@ -16,7 +16,7 @@ func (o CallbackOutcome) Proof() Proof { return o.proof }
 // ReturnPath returns the exact validated root-relative path saved at Begin.
 func (o CallbackOutcome) ReturnPath() string { return o.returnPath }
 
-// CallbackResult handles exactly GET /callback using the same ingress, nonce,
+// CallbackResult handles the configured exact GET callback using the same ingress, nonce,
 // state, PKCE, durable generation and concurrency protections as Callback.
 // Success returns only after installation and a current durable re-read; it
 // writes security headers but NO success status, body, cookie or redirect.
@@ -25,13 +25,13 @@ func (o CallbackOutcome) ReturnPath() string { return o.returnPath }
 // without writing another response. No outcome may authorize a failed callback.
 // This method never calls Verify or refreshes a previous browser session.
 func (c *Client) CallbackResult(w http.ResponseWriter, r *http.Request) (CallbackOutcome, error) {
-	if r == nil || r.URL == nil || r.URL.Path != "/callback" || r.Method != http.MethodGet {
-		http.NotFound(w, r)
-		return CallbackOutcome{}, ErrDenied
-	}
 	if c == nil || c.app == nil {
 		http.Error(w, "Sign-in unavailable", http.StatusServiceUnavailable)
 		return CallbackOutcome{}, ErrUnavailable
 	}
-	return c.app.serveHTTP(w, r, true)
+	if !endpointRequest(r, c.app.config.callbackPath(), http.MethodGet) {
+		http.NotFound(w, r)
+		return CallbackOutcome{}, ErrDenied
+	}
+	return c.app.serveHTTP(w, r, true, beginDefault)
 }

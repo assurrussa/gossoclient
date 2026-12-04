@@ -37,12 +37,19 @@ type app struct {
 }
 
 func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	_, _ = a.serveHTTP(w, r, false)
+	_, _ = a.serveHTTP(w, r, false, beginDefault)
 }
+
+type beginMode bool
+
+const (
+	beginDefault beginMode = false
+	beginFresh   beginMode = true
+)
 
 // The common dispatcher preserves ingress, concurrency and request deadlines.
 // A typed callback leaves successful HTTP delivery to its host.
-func (a *app) serveHTTP(w http.ResponseWriter, r *http.Request, typedCallback bool) (CallbackOutcome, error) {
+func (a *app) serveHTTP(w http.ResponseWriter, r *http.Request, typedCallback bool, mode beginMode) (CallbackOutcome, error) {
 	w.Header().Set("Cache-Control", "no-store")
 	// Keep the exact Origin on HTTPS form POSTs without leaking paths or queries
 	// in Referer. no-referrer makes native form submissions send Origin: null.
@@ -69,8 +76,8 @@ func (a *app) serveHTTP(w http.ResponseWriter, r *http.Request, typedCallback bo
 	case r.URL.Path == "/" && r.Method == http.MethodGet:
 		a.home(w, r)
 	case r.URL.Path == "/login" && r.Method == http.MethodPost:
-		a.login(w, r)
-	case r.URL.Path == "/callback" && r.Method == http.MethodGet:
+		a.login(w, r, mode)
+	case r.URL.EscapedPath() == a.config.callbackPath() && r.Method == http.MethodGet:
 		outcome, err := a.callback(w, r)
 		if err == nil && !typedCallback {
 			http.Redirect(w, r, outcome.returnPath, http.StatusSeeOther)
@@ -84,11 +91,12 @@ func (a *app) serveHTTP(w http.ResponseWriter, r *http.Request, typedCallback bo
 	return CallbackOutcome{}, nil
 }
 
-func browserID(r *http.Request) (string, error) {
+func (a *app) browserID(r *http.Request) (string, error) {
 	var value string
 	count := 0
+	name := a.config.browserCookieName()
 	for _, c := range r.Cookies() {
-		if c.Name == cookieName {
+		if c.Name == name {
 			count++
 			value = c.Value
 		}
@@ -100,7 +108,7 @@ func browserID(r *http.Request) (string, error) {
 }
 
 func (a *app) browser(r *http.Request) (session, error) {
-	id, e := browserID(r)
+	id, e := a.browserID(r)
 	if e != nil {
 		return session{}, e
 	}
@@ -111,7 +119,7 @@ func (a *app) home(w http.ResponseWriter, r *http.Request) {
 	v, e := a.browser(r)
 	if e != nil {
 		if !errors.Is(e, sql.ErrNoRows) {
-			if _, e = browserID(r); e == nil {
+			if _, e = a.browserID(r); e == nil {
 				http.Error(w, "Session storage unavailable", http.StatusServiceUnavailable)
 				return
 			}
@@ -134,7 +142,7 @@ func (a *app) home(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		http.SetCookie(w, &http.Cookie{
-			Name:     cookieName,
+			Name:     a.config.browserCookieName(),
 			Value:    secret,
 			Path:     "/",
 			Secure:   true,
@@ -204,7 +212,7 @@ func (a *app) formSession(w http.ResponseWriter, r *http.Request) (session, url.
 	return v, f, nil
 }
 
-func (a *app) login(w http.ResponseWriter, r *http.Request) {
+func (a *app) login(w http.ResponseWriter, r *http.Request, mode beginMode) {
 	v, f, e := a.formSession(w, r)
 	if e != nil || v.Status == "ended" {
 		http.Error(w, "Invalid sign-in request; reload the app", http.StatusBadRequest)
@@ -237,7 +245,11 @@ func (a *app) login(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Cannot start sign-in; reload the app", http.StatusServiceUnavailable)
 		return
 	}
-	target := a.oidc.oauth.AuthCodeURL(state, oauth2.S256ChallengeOption(verifier), oauth2.SetAuthURLParam("nonce", nonce))
+	opts := []oauth2.AuthCodeOption{oauth2.S256ChallengeOption(verifier), oauth2.SetAuthURLParam("nonce", nonce)}
+	if mode == beginFresh {
+		opts = append(opts, oauth2.SetAuthURLParam("prompt", "login"))
+	}
+	target := a.oidc.oauth.AuthCodeURL(state, opts...)
 	http.Redirect(w, r, target, http.StatusSeeOther)
 }
 
@@ -253,7 +265,7 @@ func (a *app) claimCallbackLogin(w http.ResponseWriter, r *http.Request) (state 
 			return login{}, "", "", ErrDenied
 		}
 	}
-	id, e := browserID(r)
+	id, e := a.browserID(r)
 	if e != nil {
 		http.Error(w, "Sign-in browser binding was lost", http.StatusBadRequest)
 		return login{}, "", "", ErrDenied
@@ -503,7 +515,7 @@ func (a *app) logoutSession(w http.ResponseWriter, r *http.Request, v session) {
 		return
 	}
 	http.SetCookie(w, &http.Cookie{
-		Name:     cookieName,
+		Name:     a.config.browserCookieName(),
 		Value:    "",
 		Path:     "/",
 		Secure:   true,

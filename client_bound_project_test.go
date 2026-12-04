@@ -53,7 +53,7 @@ func TestValidateAuthHubClientConfigIsExplicitAndNetworkFree(t *testing.T) {
 		func(c *Config) { c.Issuer = "http://issuer.test" },
 		func(c *Config) { c.ClientID = "" },
 		func(c *Config) { c.Origin = c.Issuer; c.Callback = c.Origin + "/callback" },
-		func(c *Config) { c.Callback = c.Origin + "/other" },
+		func(c *Config) { c.Callback = c.Origin + "/callback?next=/" },
 	} {
 		invalid := cfg
 		mutate(&invalid)

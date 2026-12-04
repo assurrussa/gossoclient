@@ -32,6 +32,7 @@ type sessionStorage interface {
 var (
 	_ sessionStorage = (*postgresStore)(nil)
 	_ sessionStorage = (*sqliteStore)(nil)
+	_ sessionStorage = (*mysqlStore)(nil)
 )
 
 type session struct {
@@ -75,6 +76,22 @@ func effectiveAbsolute(v session) time.Time {
 
 func (s session) binding() string { return fmt.Sprintf("refresh:%s:%d", s.ID, s.Generation) }
 func (l login) binding() string   { return "login:" + l.State + ":" + l.SessionID }
+
+// checkStoreColumns releases each schema probe before opening the next one, including
+// with a single-connection pool. Preserve close errors and check iterator errors.
+func checkStoreColumns(ctx context.Context, db *sql.DB, query string) (resultErr error) {
+	rows, err := db.QueryContext(ctx, query)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		closeErr := rows.Close()
+		if resultErr == nil {
+			resultErr = closeErr
+		}
+	}()
+	return rows.Err()
+}
 
 func changed(result sql.Result, e error) error {
 	if e != nil {

@@ -36,6 +36,7 @@ func (c *Client) LogoutFromHost(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid sign-out request", http.StatusBadRequest)
 		return
 	}
+	cookieName := a.config.browserCookieName()
 	rawCount := 0
 	for _, header := range r.Header.Values("Cookie") {
 		for _, pair := range strings.Split(header, ";") {
@@ -59,7 +60,7 @@ func (c *Client) LogoutFromHost(w http.ResponseWriter, r *http.Request) {
 		hostLogoutWithoutSession(w, r)
 		return
 	}
-	if _, err := browserID(r); err != nil {
+	if _, err := a.browserID(r); err != nil {
 		http.Error(w, "Invalid browser binding", http.StatusBadRequest)
 		return
 	}

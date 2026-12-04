@@ -43,10 +43,11 @@ func testIssuerRoots(t *testing.T, server *httptest.Server) string {
 }
 
 func TestOptionsRequireEveryExplicitInput(t *testing.T) {
-	names := []string{"issuer", "client ID", "project ID", "origin", "callback", "store", "client secret", "storage key"}
+	names := []string{"issuer", "client ID", "project ID", "origin", "store", "client secret", "storage key"}
 	for index, name := range names {
 		t.Run(name, func(t *testing.T) {
 			values := validTestOptions()
+			values = append(values[:4], values[5:]...)
 			values = append(values[:index], values[index+1:]...)
 			_, err := NewWithOptions(t.Context(), values...)
 			if err == nil || err.Error() != "missing "+name+" option" {
@@ -100,7 +101,7 @@ func TestOptionsRejectMalformedInputs(t *testing.T) {
 		{"empty client", 1, WithClientID("")},
 		{"bad project", 2, WithProjectID("invalid")},
 		{"same host", 3, WithOrigin("https://issuer.test")},
-		{"wrong callback", 4, WithCallback("https://app.test/other")},
+		{"wrong callback", 4, WithCallback("https://other.test/callback")},
 		{"typed nil store", 5, WithStore(absent)},
 		{"zero store", 5, WithStore(&PostgresStore{})},
 		{"nil database", 5, WithStore(&PostgresStore{store: &postgresStore{}})},

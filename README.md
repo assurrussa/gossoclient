@@ -1,7 +1,7 @@
 # gossoclient
 
-A Go browser-session client using OIDC, PostgreSQL and encrypted refresh-token
-storage. It provides verified identity proofs; your application owns local
+A Go browser-session client using OIDC and encrypted refresh-token storage
+in PostgreSQL, SQLite or MySQL. It provides verified identity proofs; your application owns local
 accounts, identity linking and permissions.
 
 The supported protocol is an **AuthHub-compatible OIDC profile**, not a
@@ -17,9 +17,9 @@ import browser "github.com/assurrussa/gossoclient"
 ## Requirements
 
 - Go 1.27.2 or newer
-- An application-owned PostgreSQL database or isolated schema
+- An application-owned PostgreSQL, SQLite or MySQL database
 - A registered confidential OIDC client and project
-- Explicit HTTPS issuer, application origin and callback URLs
+- Explicit HTTPS issuer and application origins, with a registered callback URL
 - A protected client secret and exactly 32 raw storage-key bytes
 
 The caller supplies and owns `*sql.DB`. The client neither opens nor closes the
@@ -117,14 +117,24 @@ show a terminal error and offer only an explicit user-controlled next action.
 Load secrets from protected application inputs. Do not put them in source, URLs
 or logs.
 
-Issuer, client ID, project ID, origin, callback, store, secret and storage key
+Issuer, client ID, project ID, origin, store, secret and storage key
 are required explicitly. Missing, nil, malformed and duplicate options fail
 construction. Repeating an identical option also fails.
 
 Issuer and application origin must be canonical HTTPS origins without trailing
 slashes and must have different hostnames. Different ports alone do not isolate
-browser cookies. Callback must equal the application origin plus `/callback`.
-Project ID must be a nonzero canonical UUID.
+browser cookies. The default callback is the application origin plus `/callback`.
+Set `WithCallback(origin + "/admin/auth/sso/callback")` to mount it at another
+canonical path. Register the exact URL at the issuer and route the same path
+to the SDK. Use an unescaped path without a query string, fragment, empty or
+dot segments, or trailing slash. The SDK reserves `/`, `/login` and `/logout`
+for its other handlers. Project ID must be a nonzero canonical UUID.
+
+For an embedded application, `WithCookieName("__Host-flint-sso")` selects a
+separate name. It changes only how the SDK finds, sets and clears its browser
+cookie. Cookies remain Secure, HttpOnly, SameSite=Lax and Path=/ with no Domain.
+Keep each application's session store isolated. Existing integrations retain
+the default `__Host-sso-example` cookie unless they opt in.
 
 For an AuthHub issuer that guarantees an immutable client-to-project
 registration and never reassigns a retained client ID, replace
@@ -188,12 +198,18 @@ client is in use.
 
 - GET `/`: application-owned rendering
 - POST `/login`: begin sign-in
-- GET `/callback`: consume the OIDC callback
+- GET configured callback (default `/callback`): consume the OIDC callback
 - POST `/logout`: terminate the browser session
 
 The separate `Begin`, `Callback` and `Logout` methods enforce those same
 paths and methods. POST forms must include `View.CSRF` and meet the same-origin
-checks. `Callback` success installs durable state and redirects with HTTP 303
+checks. For a user-triggered fresh sign-in, mount `BeginReauthentication` on
+a separate application action and pass it the same SDK `POST /login` request
+shape. It starts a new state, nonce and PKCE flow and sets `prompt=login`;
+the issuer controls which factors are requested. Keep signed AMR checks
+enabled in applications that require MFA.
+
+`Callback` success installs durable state and redirects with HTTP 303
 to the validated return path saved at login (default `/`); it does not create a
 local user. For host-owned success delivery, use
 [`CallbackResult`](#transactional-callback-integrations) instead.
@@ -348,9 +364,10 @@ bindings without the login-lineage marker fail closed and require fresh sign-in.
 
 ## Testing
 
-Use a disposable PostgreSQL database for `SSO_TEST_DATABASE`. Durable tests create
-and remove isolated schemas. Without this setting, those tests skip; a passing
-unit-only run does not establish durable-session coverage.
+Set `SSO_TEST_DATABASE` to a disposable PostgreSQL DSN and
+`SSO_TEST_MYSQL_DATABASE` to a disposable MySQL DSN. The tests create and
+remove isolated PostgreSQL schemas or MySQL databases. With either variable
+omitted, the corresponding tests skip. SQLite uses temporary files.
 
 ```sh
 go test -race ./...
@@ -403,14 +420,18 @@ borrowed connection, including with MaxOpenConns(1). The transaction ends before
 issuer HTTP begins. A claimed or uncertain refresh is never automatically
 returned to ready. Applications must not modify the store tables themselves.
 
-The shared conformance suite runs against modernc.org/sqlite (one-connection and
-pooled configurations) and PostgreSQL. PostgreSQL cases still require
-SSO_TEST_DATABASE; a run with those cases skipped is not full conformance.
+## MySQL storage
 
-Internally, application session logic calls a private transition interface.
-PostgreSQL and SQLite implement it directly; driver selection and immutable
-handle snapshots happen at construction. Backend SQL, row/write locks and
-ambiguous-transaction cleanup remain inside each adapter.
+Use MySQL 8.0.16 or newer with InnoDB and an application-owned database. Apply
+each statement from `MySQLSchema()` during host migrations and pass the open
+pool to `NewMySQLStore(ctx, db)`. The SDK uses the pool's selected database
+and neither changes its settings nor owns its lifecycle. Use separate
+databases for applications that require separate MySQL session stores.
+
+Store deadlines are signed BIGINT Unix nanoseconds. Transitions use row locks,
+then check deadlines against the UTC database clock at microsecond resolution.
+The transaction ends before issuer HTTP. The shared conformance suite exercises
+one-connection and pooled MySQL configurations, alongside PostgreSQL and SQLite.
 
 ## Optional signed email snapshots
 
@@ -461,7 +482,7 @@ contract in [`callback.go`](callback.go) and the behavioral tests in
 
 | Entry point | Successful HTTP response |
 | --- | --- |
-| `Callback`, or `Handler` serving `GET /callback` | SDK sends HTTP 303 to the saved, validated return path. |
+| `Callback`, or `Handler` serving the configured callback | SDK sends HTTP 303 to the saved, validated return path. |
 | `CallbackResult` | SDK sets security headers only. It writes no success status (including 200), body, cookie or redirect. The host must deliver the response. |
 
 `CallbackOutcome` is a Go return value, not a JSON response body. On error,
@@ -481,8 +502,11 @@ response, so return immediately. On success only security headers are set:
 the host owns the success response and may first commit its local transaction.
 Do not call `Callback` again, exchange the code twice, or infer success from a
 redirect status/Location. Existing `Callback` and `Handler` still return a 303 redirect.
-A local transaction failure does not undo a committed RP callback; deny local
-access and require a new state-bound login for another enrollment attempt.
+When the local transaction rejects the completed callback, deny local access
+and call `client.DiscardCallback(ctx, outcome)`. It ends that exact local
+generation and erases its proof and encrypted refresh token. It preserves
+newer local generations and makes no issuer request. Require a new state-bound
+login for another enrollment attempt.
 The outcome grants no local identity link, role or membership. Validate exact
 issuer/client/project/subject, current native state and any required signed
 email claims; mutable login/email/profile changes never change identity or
